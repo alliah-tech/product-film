@@ -69,7 +69,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
 /* Camera — zoom beats scale each scene (its transform belongs to the camera: tween what is inside) */
 /* no will-change here: it would freeze the raster at 1x and blur every zoom */
 #film { position: absolute; inset: 0; }
-.scene { position: absolute; inset: 0; opacity: 0; pointer-events: none; transform-origin: 0 0; }
+/* opaque on purpose: the scene underneath must not show through while (or after) this one comes in */
+.scene { position: absolute; inset: 0; opacity: 0; pointer-events: none; transform-origin: 0 0; background: var(--color-bg); }
 
 /* ===== EXAMPLE SCENES (EDIT-ME: replace with the product's replicas) ===== */
 #sc-one .page { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }

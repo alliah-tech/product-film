@@ -65,7 +65,7 @@ await browser.close();
 const wide = o.format === 'portrait' ? 1.4 : 1;
 for (const s of r.samples) {
   if (s.main && s.main.px < 22 * wide) add('small-text', s.t, `camera rests ${s.hold.toFixed(1)}s on ${s.sel} and its typical text is ${s.main.px.toFixed(0)}px ("${s.main.s}"): zoom in (22px+ reads on a phone)`);
-  if (!s.sel && s.z < 1.3 && s.hold > 3) add('wide-shot', s.t, `${s.hold.toFixed(1)}s on the whole screen: use it to orient (≤3s), then go to what matters`);
+  if (!s.sel && s.z < 1.3 && s.hold > 3 && s.t + s.hold < dur - 0.1 /* not the end card */) add('wide-shot', s.t, `${s.hold.toFixed(1)}s on the whole screen: use it to orient (≤3s), then go to what matters`);
 }
 for (const [a, b] of r.still) add('dead-time', a, `nothing moves for ${(b - a).toFixed(1)}s`);
 for (const c of r.caps) {
