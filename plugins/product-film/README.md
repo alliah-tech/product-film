@@ -1,30 +1,30 @@
 # product-film (skill)
 
-A Claude Code skill that builds a **self-playing prototype that IS the video** demoing the
-product: a faithful replica that navigates itself (staged cursor, kinetic captions,
-zoom/spotlight, 4·3·2·1 countdown, loop). All the user does is **record the screen**.
+A Claude Code skill that turns the real screens of a product into a finished demo video (MP4), with
+camera, cursor, captions and sound. The film is one HTML file; a script renders it frame by frame.
 
-Core principle: **all visual state is a pure function of `t`** — an idempotent `apply(t)` makes
-seek, loop and testing trivial (no scheduler that "fires" beats, no `resetStage()`).
+Core principle: **all visual state is a pure function of `t`** — an idempotent `renderAt(t)` makes
+exact rendering, seek, loop and testing the same thing.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `SKILL.md` | Process, fidelity rules and recording UX. It's what Claude reads when invoking `/product-film`. |
-| `references/engine-skeleton.html` | Ready-made engine: scenes with crossfade, captions, fake cursor, camera with zoom, spotlight, scroll, countdown, controls, fullscreen fallback, `?cut&t&paused`, `window.__film`. Build the film on top of it by filling in tokens, scenes and `defFull()/defPh()`. Includes the built-in STUDIO: one-click take → MP4/WebM, theme music mixed in (synth/file/Openverse) and GIF export. |
+| `SKILL.md` | The process. It's what Claude reads when invoking `/product-film`. |
+| `references/engine-skeleton.html` | The engine: scenes, tweens, camera keyframes, cursor, captions, spotlight, scroll, sound effects, plus the page's own player and studio. |
+| `references/direction.md` | How to direct: rhythm, camera, captions, sound. |
+| `references/player.md` | The player and the recording by hand. |
+| `scripts/harvest.mjs` | Copies DOM + CSS of the running product into scenes. |
+| `scripts/render.mjs` | Film → MP4 + `.srt`. Resumes if interrupted; uses the GPU and only idle CPUs. |
+| `scripts/review.mjs` | Text size, dead time, captions, dips, file; contact sheets. |
+| `scripts/voice.mjs` | Optional narration with Piper (offline). |
 
 ## Invocation
 
-`/product-film` — describe the product/flow to demo. The skill runs the real flow, replicates
-the screens faithfully, builds the script in cuts, builds the film and verifies each beat by seek
-before delivering.
+`/product-film` — describe the product/flow to demo. Recommended: the most capable model available
+with effort `high`; small touch-ups do fine with `medium`.
 
-Recommended: **most capable model available (Opus 4.8 / Fable 5) with effort `high`** — UI
-fidelity and choreography in `apply(t)` suffer with mid-tier models. `xhigh` only as an
-occasional escalation in hard choreography debugging; small touch-ups do fine with `medium`.
-
-## Built-in studio (in-page recording)
+## Built-in studio (recording by hand, optional)
 
 Every generated film ships with a studio: each cut card has its own `▶ Watch` and
 `● Record` — recording captures its own tab (`getDisplayMedia`), starts exactly at t=0

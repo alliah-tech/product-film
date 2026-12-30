@@ -2,7 +2,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PRODUCT — Product Film</title>
 <!-- ============================================================
-  PRODUCT FILM — engine skeleton (self-playing, recordable)
+  PRODUCT FILM — engine skeleton v2 (self-playing, rendered to MP4 by scripts/render.mjs)
   Reference engine for product films, tested in production. How to use:
   1. Replace the TOKENS block with the product's design tokens.
   2. Inject woff2 fonts as data URIs in the __FONT*__ placeholders
@@ -12,7 +12,10 @@
      components + values from a real run — never invent UI).
   4. Fill in the defFull()/defPh() tables: all visual state is
      a pure function of t (seekable: ?cut=full|ph&t=SEC&paused=1).
-  5. Verify by seek with beat-by-beat screenshots before delivering.
+  5. Render with scripts/render.mjs and review with scripts/review.mjs.
+  RULE: nothing visual may depend on the wall clock. No CSS `transition` for
+  things the film moves — use the `tweens` track. (While rendering, transitions
+  are off and CSS animations are pinned to t.)
   ============================================================ -->
 <style>
 /* __FONT_INJECTION__: swap for the @font-face rules with data URI, e.g.:
@@ -41,7 +44,10 @@
 }
 
 html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; overflow: hidden; }
-* { box-sizing: border-box; }
+@layer pf-reset { * { box-sizing: border-box; } } /* layered: never beats the product's own (harvested) CSS */
+/* rendering: the clock is t, so nothing may ease on its own */
+#app.rendering #stage *, #app.rendering #stage *::before, #app.rendering #stage *::after { transition: none !important; }
+#app.rendering #controls, #app.rendering #progress { display: none !important; }
 #app { position: fixed; inset: 0; background: #000; display: flex; align-items: center; justify-content: center; }
 
 /* ---------- Stage 1920×1080 (or 1080×1920 in the vertical format), scaled to fit ---------- */
@@ -60,15 +66,17 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
   font-family: var(--font-body); color: var(--color-text);
   -webkit-font-smoothing: antialiased;
 }
-/* Camera layer — zoom beats scale this */
-#film { position: absolute; inset: 0; transform-origin: 50% 50%; will-change: transform; }
-.scene { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+/* Camera — zoom beats scale each scene (its transform belongs to the camera: tween what is inside) */
+/* no will-change here: it would freeze the raster at 1x and blur every zoom */
+#film { position: absolute; inset: 0; }
+/* opaque on purpose: the scene underneath must not show through while (or after) this one comes in */
+.scene { position: absolute; inset: 0; opacity: 0; pointer-events: none; transform-origin: 0 0; background: var(--color-bg); }
 
 /* ===== EXAMPLE SCENES (EDIT-ME: replace with the product's replicas) ===== */
 #sc-one .page { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 #sc-one .card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: 48px 64px; font-family: var(--font-display); font-size: 40px; }
 #sc-one .card b { color: var(--color-accent); }
-#sc-one #btn-acao { margin-top: 24px; padding: 14px 28px; border: none; border-radius: var(--radius-md); background: var(--color-accent); color: #fff; font-size: 18px; display: block; transition: filter .15s; }
+#sc-one #btn-acao { margin-top: 24px; padding: 14px 28px; border: none; border-radius: var(--radius-md); background: var(--color-accent); color: #fff; font-size: 18px; display: block; }
 #sc-one.btn-press #btn-acao { filter: brightness(.8); }
 
 #sc-end { background: var(--color-bg); z-index: 9; }
@@ -76,10 +84,6 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
 .end-stack .wm { font-family: var(--font-display); font-weight: 700; font-size: 76px; letter-spacing: -0.02em; }
 .end-stack .wm b { color: var(--color-accent); }
 .end-stack .url { font-family: var(--font-mono); font-size: 26px; padding: 12px 28px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-full); }
-.end-stack > * { opacity: 0; transform: translateY(14px); transition: opacity .3s var(--ease-decelerate), transform .3s var(--ease-decelerate); }
-#sc-end.in .end-stack > :nth-child(1) { opacity: 1; transform: none; }
-#sc-end.in .end-stack > :nth-child(2) { opacity: 1; transform: none; transition-delay: .09s; }
-#sc-end.in .end-stack > :nth-child(3) { opacity: 1; transform: none; transition-delay: .18s; }
 
 /* ============ STAGE FURNITURE (ready — normally don't touch) ============ */
 /* Kinetic captions (bottom-center plate, 1 line, ≤5 words) */
@@ -93,15 +97,19 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
 #cap-plate .ctx { font-family: var(--font-display); font-weight: 700; font-size: 40px; color: var(--color-text); white-space: nowrap; }
 #cap-plate .ctx em { font-style: normal; color: var(--color-accent); }
 
-/* Fake cursor (dot) + click ripples */
-#cursor { position: absolute; z-index: 60; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; background: rgba(232,232,240,.92); border: 1.5px solid rgba(13,13,26,.9); box-shadow: 0 2px 8px rgba(0,0,0,.45); opacity: 0; pointer-events: none; }
-#cursor.press { transform: scale(.82); }
+/* Fake cursor + click ripples. `cursor.kind` in the cut: 'arrow' (web, default), 'hand' or
+   'dot' (touch/mobile). The hot spot sits exactly on the waypoint in the three of them. */
+#cursor { position: absolute; z-index: 60; width: 0; height: 0; opacity: 0; pointer-events: none; }
+#cursor svg { position: absolute; display: none; overflow: visible; filter: drop-shadow(0 3px 5px rgba(0,0,0,.38)); }
+#cursor[data-kind="arrow"] .c-arrow { display: block; left: -3px; top: -2px; width: 34px; height: 34px; }
+#cursor[data-kind="hand"] .c-hand { display: block; left: -13px; top: -3px; width: 36px; height: 36px; }
+#cursor[data-kind="dot"]::before { content: ''; position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; box-sizing: border-box; border-radius: 50%; background: rgba(232,232,240,.5); border: 2px solid rgba(255,255,255,.95); box-shadow: 0 2px 10px rgba(0,0,0,.45); }
 .ripple { position: absolute; z-index: 59; width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 2px solid var(--color-accent); border-radius: 50%; pointer-events: none; }
 
 /* Spotlight (darkens everything but the target) */
-#dimring { position: absolute; z-index: 45; border-radius: var(--radius-lg); box-shadow: 0 0 0 9999px rgba(13,13,26,.55); opacity: 0; transition: opacity .26s var(--ease-default); pointer-events: none; }
+#dimring { position: absolute; z-index: 45; border-radius: var(--radius-lg); box-shadow: 0 0 0 9999px rgba(13,13,26,.55); opacity: 0; pointer-events: none; }
 
-/* Film progress bar */
+/* Film progress bar (player only: never in the rendered file) */
 #progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; z-index: 70; background: rgba(42,42,74,.4); }
 #progress i { display: block; height: 100%; width: 100%; background: var(--color-accent); transform-origin: left; transform: scaleX(0); }
 
@@ -223,7 +231,10 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     <!-- ===== FURNITURE (ready) ===== -->
     <div id="dimring"></div>
     <div id="captions"><div id="cap-plate"><span class="pfx">&gt;</span><span class="ctx" id="cap-text"></span></div></div>
-    <div id="cursor"></div>
+    <div id="cursor" data-kind="arrow">
+      <svg class="c-arrow" viewBox="0 0 24 24"><path d="M2.2 1.4 L2.2 18.6 L6.7 14.5 L9.6 21.2 L12.7 19.9 L9.8 13.3 L15.9 13 Z" fill="#111" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>
+      <svg class="c-hand" viewBox="0 0 24 24"><path d="M8.7 2.2c1 0 1.7.8 1.7 1.7v5.3l.2-.1c.9-.3 1.9.1 2.3.9.9-.5 2-.2 2.5.7.9-.4 2.4 0 2.6 1.5l.2 3.6c0 3.7-2 6-5.6 6-2.700 0-4.200-1-5.500-3.200L3.900 13.900c-.5-.9-.2-1.900.6-2.300.8-.4 1.700-.2 2.200.6l.3.500V3.900c0-.9.7-1.700 1.700-1.700z" fill="#fff" stroke="#111" stroke-width="1.200" stroke-linejoin="round"/></svg>
+    </div>
     <div id="progress"><i id="prog-fill"></i></div>
     <div id="countdown"><div class="num">4</div><div class="cd-sub">SPACE skips &middot; ESC cancels</div><div class="cd-fs">Press F for fullscreen &mdash; the take is sharpest there</div></div>
 
@@ -347,6 +358,9 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
   var easeDefault = cubicBezier(0.4, 0, 0.2, 1);
   var easeDecel = cubicBezier(0, 0, 0.2, 1);
   var easeCursor = cubicBezier(0.4, 0.05, 0.15, 1); /* human profile (Fitts) */
+  var easeCam = cubicBezier(0.65, 0, 0.18, 1);      /* camera: leaves slowly, lands softly */
+  var easeOutBack = cubicBezier(0.3, 1.35, 0.45, 1);
+  var EASES = { 'default': easeDefault, out: easeDecel, cam: easeCam, back: easeOutBack, linear: function (p) { return clamp01(p); } };
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function win(t, a, b) { return clamp01((t - a) / (b - a)); }
   function lerp(a, b, p) { return a + (b - a) * p; }
@@ -396,14 +410,25 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
   /* ============================================================
      CUT TABLES (EDIT-ME) — all visual state = f(t).
      Available tracks:
-       scenes:       [{el, w:[in,out]}]           automatic crossfade
-       caps:         [[in, out, 'html <em>kw</em>']]
-       classW:       [[el, 'class', in, out]]     CSS states by window
-       cursor:       {showW, way:[{t, sel|x/y, fx, fy, click?}]}
-       camera:       [{w, scale:[a,b], sel}]      zoom with origin on the target
-       dims:         [{w, sel, pad}]              spotlight
+       scenes:  [{el, w:[in,out]}]             overlap neighbours by >= 0.3s: the new one fades in
+                                               OVER the old one, which stays solid (no dip to black).
+                                               fade:0.1 for a click that opens the next screen (two
+                                               dense tables mixed for 0.3s are a smudge)
+       caps:    [[in, out, 'html <em>kw</em>']]
+       classW:  [[el, 'class', in, out]]       CSS states by window (instant)
+       tweens:  [{sel, w:[a,b], from:{o,x,y,s}, to:{...}, ease, stagger}]   eased movement, f(t)
+       counts:  [{sel, w:[a,b], from, to, fmt}]  a number counting up
+       camera:  [{t, z, sel|x,y, fx, fy, move}]  keyframes: at `t` the camera RESTS on the target
+                                               with zoom z; the move takes `move` s (default 1.1)
+                                               and ENDS at t. z:1 with no target = whole stage.
+                                               cut:true = the shot starts here, no move: use it at
+                                               the start of a scene that needs its own framing
+       dims:    [{w, sel, pad}]                spotlight
+       cursor:  {kind, showW, way:[{t, sel|x/y, fx, fy, click?}]}
        scrollTracks: [{el, list:[{w, from?, to?|toSel+off|rel}]}]
-       url/chrome/ghost/texture: extend these tables as the product requires.
+       sfx:     [[t, 'click'|'whoosh'|'pop'|'tick'|'rise', gain?]]
+                                               clicks already sound by themselves (sound:false = mute)
+       voice:   [{t, text}]                    narration script (scripts/voice.mjs) + .srt
      ============================================================ */
   function defFull() {
     return {
@@ -414,19 +439,23 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
       ],
       scenes: [
         { el: scOne, w: [0, 8.2] },
-        { el: scEnd, w: [7.9, 10.0] }
+        { el: scEnd, w: [7.7, 10.0] }
       ],
       classW: [
-        [scOne, 'btn-press', 5.02, 5.25],
-        [scEnd, 'in', 8.05, 99]
+        [scOne, 'btn-press', 5.02, 5.25]
+      ],
+      tweens: [
+        { sel: '#sc-end .end-stack > *', w: [7.95, 8.45], from: { o: 0, y: 18 }, to: { o: 1, y: 0 }, ease: 'out', stagger: 0.09 }
       ],
       camera: [
-        { w: [3.2, 4.0], scale: [1, 1.04], sel: '.card' },
-        { w: [4.0, 6.6], scale: [1.04, 1.04], sel: '.card' },
-        { w: [6.6, 7.4], scale: [1.04, 1], sel: '.card' }
+        { t: 0, z: 1 },
+        { t: 3.8, z: 1.7, sel: '.card' },
+        { t: 5.0, z: 2.1, sel: '#btn-acao' },
+        { t: 7.4, z: 1 }
       ],
-      dims: [{ w: [3.4, 6.4], sel: '.card', pad: 6 }],
+      dims: [{ w: [3.4, 4.2], sel: '.card', pad: 6 }],
       cursor: {
+        kind: 'arrow',
         showW: [1.2, 7.6],
         way: [
           { t: 1.2, x: 1400, y: 760 },
@@ -436,7 +465,9 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
           { t: 6.2, x: 1400, y: 760 }
         ]
       },
-      scrollTracks: []
+      scrollTracks: [],
+      sfx: [],
+      voice: []
     };
   }
   function defPh() {
@@ -446,6 +477,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
   }
 
   /* ---------- engine (ready — normally don't touch) ---------- */
+  var FMT_HOOK = (typeof FILM_FORMATS !== 'undefined' && FILM_FORMATS) ? FILM_FORMATS : {};
   var CUT = null, cutName = 'full';
   var RATE = 1; /* playback speed — see "playback speed" below */
   var t = 0, playing = false, raf = null, lastTs = null, started = false;
@@ -456,13 +488,51 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     $('#c-cut').textContent = 'Cut: ' + name.toUpperCase();
   }
 
-  var FADE = 0.28;
-  function sceneOpacity(t, w) {
-    if (t < w[0] || t > w[1]) return 0;
-    return Math.min(win(t, w[0], w[0] + FADE), 1 - win(t, w[1] - FADE, w[1]));
-  }
+  /* Crossfade without a dip: the incoming scene fades in on top; the outgoing one stays
+     solid underneath until it is covered, and only then goes away. */
+  var FADE = 0.3;
   function applyScenes(t) {
-    CUT.scenes.forEach(function (s) { s.el.style.opacity = sceneOpacity(t, s.w); });
+    var list = CUT.scenes;
+    list.forEach(function (s, i) {
+      var prev = list[i - 1], next = list[i + 1];
+      var o = t < s.w[0] || t > s.w[1] ? 0 : 1;
+      if (o && prev && prev.w[1] > s.w[0]) o = easeDefault(win(t, s.w[0], s.w[0] + Math.min(s.fade || FADE, prev.w[1] - s.w[0])));
+      else if (o && (i > 0 || s.fadeIn)) o = easeDefault(win(t, s.w[0], s.w[0] + FADE));
+      if (o && next && next.w[0] >= s.w[1]) o = Math.min(o, 1 - win(t, s.w[1] - FADE, s.w[1])); /* no overlap: plain fade */
+      s.el.style.opacity = o;
+      s.el.style.visibility = o ? 'visible' : 'hidden';
+      s.el.style.zIndex = i + 1;
+    });
+  }
+  function els(sel) { return typeof sel === 'string' ? document.querySelectorAll(sel) : [sel]; }
+  function applyTweens(t) {
+    var acc = new Map(); /* several tweens may share an element: the last one that has started wins, per property */
+    (CUT.tweens || []).forEach(function (tw) {
+      var ez = EASES[tw.ease || 'default'], from = tw.from || {}, to = tw.to || {};
+      els(tw.sel).forEach(function (el, i) {
+        var d = (tw.stagger || 0) * i, a = tw.w[0] + d, p = ez(win(t, a, tw.w[1] + d));
+        var st = acc.get(el) || {}; acc.set(el, st);
+        Object.keys(Object.assign({}, from, to)).forEach(function (k) {
+          var rest = k === 'o' || k === 's' ? 1 : 0;
+          if (st[k] != null && t < a) return;
+          st[k] = lerp(from[k] == null ? rest : from[k], to[k] == null ? rest : to[k], p);
+        });
+      });
+    });
+    acc.forEach(function (st, el) {
+      if (st.o != null) el.style.opacity = st.o;
+      if (st.x != null || st.y != null || st.s != null) {
+        var still = !st.x && !st.y && (st.s == null || st.s === 1);
+        el.style.transform = still ? 'none' : 'translate(' + (st.x || 0) + 'px,' + (st.y || 0) + 'px) scale(' + (st.s == null ? 1 : st.s) + ')';
+      }
+    });
+  }
+  function applyCounts(t) {
+    (CUT.counts || []).forEach(function (c) {
+      var v = lerp(c.from || 0, c.to, easeDecel(win(t, c.w[0], c.w[1])));
+      var txt = c.fmt ? c.fmt(v) : String(Math.round(v));
+      els(c.sel).forEach(function (el) { if (el.textContent !== txt) el.textContent = txt; });
+    });
   }
   function applyClasses(t) {
     CUT.classW.forEach(function (cw) { cw[0].classList.toggle(cw[1], t >= cw[2] && t < cw[3]); });
@@ -479,30 +549,56 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     capPlate.style.opacity = Math.min(pin, pout);
     capPlate.style.transform = 'translateY(' + (pout < 1 ? lerp(0, -8, 1 - pout) : lerp(12, 0, pin)) + 'px)';
   }
-  function applyCamera(t) {
-    var scale = 1, origin = '50% 50%';
-    for (var i = 0; i < CUT.camera.length; i++) {
-      var c = CUT.camera[i];
-      if (t >= c.w[0] && t <= c.w[1]) {
-        scale = lerp(c.scale[0], c.scale[1], easeDecel(win(t, c.w[0], c.w[1])));
-        var el = $(c.sel);
-        if (el) {
-          var b = stageBox(el);
-          var m = film.style.transform ? parseFloat((film.style.transform.match(/scale\(([\d.]+)\)/) || [0, 1])[1]) : 1;
-          var oc = (film.style.transformOrigin || (STAGE.w / 2) + 'px ' + (STAGE.h / 2) + 'px').split(' ').map(parseFloat);
-          var sx = b.x + b.w / 2, sy = b.y + b.h / 2;
-          origin = ((sx - oc[0]) / m + oc[0]) + 'px ' + ((sy - oc[1]) / m + oc[1]) + 'px';
-        }
-        break;
-      }
+  /* Camera: keyframes in, one visible rectangle out. Interpolating the rectangle (centre and
+     width) keeps the target steady while it grows; clamping keeps the stage edge out of frame.
+     Targets are measured with the camera off, so it stays a pure function of t. */
+  var CAM = { z: 1, x: 0, y: 0 };
+  function camRect(k) {
+    var z = Math.max(1, k.z || 1), w = STAGE.w / z, h = STAGE.h / z, cx = STAGE.w / 2, cy = STAGE.h / 2;
+    if (k.sel) { var p = stagePos(k.sel, k.fx, k.fy); cx = p.x; cy = p.y; }
+    else if (k.x != null) { var m = FMT_HOOK[FORMAT] && FMT_HOOK[FORMAT].mapXY, q = m ? m(k.x, k.y) : k; cx = q.x; cy = q.y; }
+    cx += (k.dx || 0) / z; cy += (k.dy || 0) / z;
+    if (!k.free) { cx = Math.min(STAGE.w - w / 2, Math.max(w / 2, cx)); cy = Math.min(STAGE.h - h / 2, Math.max(h / 2, cy)); }
+    return { cx: cx, cy: cy, w: w };
+  }
+  /* A key with `cut:true` opens a new shot. Each scene follows its own shot, so in a crossfade
+     the outgoing picture holds still while the incoming one is already framed. */
+  function shotOf(i, t) {
+    var from = CUT.scenes[i].w[0] + 0.05, next = CUT.scenes[i + 1], until = next ? next.w[0] - 0.05 : Infinity;
+    var pick = [], cur = null;
+    (CUT.camera || []).forEach(function (k) {
+      if (!cur || k.cut) { cur = [k]; if (pick.length === 0 || k.t <= from || (k.t < until && k.t <= t)) pick = cur; }
+      else cur.push(k);
+    });
+    return pick;
+  }
+  function shotRect(ks, t) {
+    var a = null, b = null;
+    for (var i = 0; i < ks.length; i++) {
+      if (t >= ks[i].t || (i === 0 && ks[i].cut)) a = ks[i];
+      else { b = ks[i]; break; }
     }
-    film.style.transformOrigin = origin;
-    film.style.transform = scale === 1 ? '' : 'scale(' + scale + ')';
+    var r = camRect(a || { z: 1 });
+    if (b) {
+      var mv = b.move == null ? 1.1 : b.move, start = Math.max(b.t - mv, a ? a.t : 0), p = EASES[b.ease || 'cam'](win(t, start, b.t));
+      if (p > 0) { var q = camRect(b); r = { cx: lerp(r.cx, q.cx, p), cy: lerp(r.cy, q.cy, p), w: lerp(r.w, q.w, p) }; }
+    }
+    return r;
+  }
+  function applyCamera(t) {
+    CUT.scenes.forEach(function (s) { s.el.style.transform = 'none'; });
+    var rects = CUT.scenes.map(function (s, i) { return shotRect(shotOf(i, t), t); });
+    CAM.z = 1;
+    CUT.scenes.forEach(function (s, i) {
+      var r = rects[i], z = STAGE.w / r.w, x = STAGE.w / 2 - r.cx * z, y = STAGE.h / 2 - r.cy * z, o = +s.el.style.opacity;
+      s.el.style.transform = z < 1.0005 ? 'none' : 'translate(' + x.toFixed(3) + 'px,' + y.toFixed(3) + 'px) scale(' + z.toFixed(5) + ')';
+      if (o) { CAM.z = lerp(CAM.z, z, o); CAM.x = x; CAM.y = y; }
+    });
   }
   function applyDim(t) {
     var d = null;
     for (var i = 0; i < CUT.dims.length; i++) {
-      if (t >= CUT.dims[i].w[0] && t <= CUT.dims[i].w[1] + 0.25) { d = CUT.dims[i]; break; }
+      if (t >= CUT.dims[i].w[0] && t <= CUT.dims[i].w[1]) { d = CUT.dims[i]; break; }
     }
     if (!d) { dimring.style.opacity = 0; return; }
     var el = $(d.sel);
@@ -512,7 +608,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     dimring.style.top = (b.y - pad) + 'px';
     dimring.style.width = (b.w + pad * 2) + 'px';
     dimring.style.height = (b.h + pad * 2) + 'px';
-    dimring.style.opacity = (t <= d.w[1]) ? 1 : (1 - win(t, d.w[1], d.w[1] + 0.25));
+    dimring.style.opacity = Math.min(easeDefault(win(t, d.w[0], d.w[0] + 0.28)), 1 - easeDefault(win(t, d.w[1] - 0.25, d.w[1])));
   }
   /* A real browser stops at the end of the document — clamp is mandatory. */
   function applyScroll(t) {
@@ -555,23 +651,28 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     var dist = Math.hypot(pb.x - pa.x, pb.y - pa.y);
     if (dist > 60) y -= Math.sin(p * Math.PI) * Math.min(26, dist * 0.05); /* human arc */
     cursor.style.left = x + 'px'; cursor.style.top = y + 'px';
-    var pressed = false, frag = '';
+    /* the pointer grows with the picture (half as much), like a zoomed screen recording */
+    var grow = 1 + (CAM.z - 1) * 0.5;
+    cursor.dataset.kind = cw.kind || 'arrow';
+    var pressed = 0, frag = '';
     ws.forEach(function (w) {
       if (w.click == null) return;
-      if (t >= w.click - 0.02 && t <= w.click + 0.16) pressed = true;
+      if (t >= w.click - 0.08 && t <= w.click + 0.2) pressed = t < w.click ? win(t, w.click - 0.08, w.click) : 1 - win(t, w.click + 0.04, w.click + 0.2);
       var rp = (t - w.click) / 0.34;
       if (rp > 0 && rp < 1) {
         var pos = wayPos(w);
-        frag += '<span class="ripple" style="left:' + pos.x + 'px;top:' + pos.y + 'px;transform:scale(' + lerp(1, 2.5, easeDecel(rp)) + ');opacity:' + (0.8 * (1 - rp)) + '"></span>';
+        frag += '<span class="ripple" style="left:' + pos.x + 'px;top:' + pos.y + 'px;transform:scale(' + lerp(1, 2.8, easeDecel(rp)) * grow + ');opacity:' + (0.8 * (1 - rp)) + '"></span>';
       }
     });
-    cursor.classList.toggle('press', pressed);
+    cursor.style.transform = 'scale(' + (grow * (1 - 0.16 * pressed)).toFixed(4) + ')';
     ripLayer.innerHTML = frag;
   }
 
   function apply(t) {
     applyScenes(t);
     applyClasses(t);
+    applyTweens(t);
+    applyCounts(t);
     applyScroll(t);
     applyCamera(t);
     applyDim(t);
@@ -587,7 +688,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     raf = null;
     if (lastTs != null && playing) {
       t += (ts - lastTs) / 1000 * RATE;
-      if (t >= CUT.dur) { if (studioOnWrap()) t = CUT.dur - 0.001; else t -= CUT.dur; } /* loop */
+      if (t >= CUT.dur) { if (studioOnWrap()) t = CUT.dur - 0.001; else { t -= CUT.dur; startSfxAt(t); } } /* loop */
     }
     lastTs = ts;
     apply(t);
@@ -1247,8 +1348,21 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
   /* Both cuts can carry music — PH guidance is a note in the panel, not a gate. */
   function musicActive() { return MUSIC.sel.type !== 'none'; }
 
+  /* effects in the player: one buffer for the cut, started at the current instant (1x only) */
+  function startSfxAt(offset) {
+    if (RATE !== 1 || !sfxEvents().length) return;
+    renderSfx().then(function (b) {
+      if (!playing || recState.state !== 'idle') return;
+      ensureCtx();
+      if (actx.state === 'suspended') actx.resume();
+      if (sfxSrc) try { sfxSrc.stop(); } catch (e) {}
+      sfxSrc = actx.createBufferSource(); sfxSrc.buffer = b; sfxSrc.connect(actx.destination);
+      sfxSrc.start(0, Math.min(t, b.duration));
+    });
+  }
   function startMusicAt(offset) {
     stopMusic();
+    startSfxAt(offset);
     if (!musicActive()) return;
     if (MUSIC.route === 'element') {
       if (MUSIC.el) {
@@ -1267,6 +1381,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     MUSIC.src = src;
   }
   function stopMusic() {
+    if (sfxSrc) { try { sfxSrc.stop(); } catch (e) {} sfxSrc = null; }
     if (MUSIC.src) { try { MUSIC.src.stop(); } catch (e) {} MUSIC.src = null; }
     if (MUSIC.el) MUSIC.el.pause();
   }
@@ -1383,6 +1498,68 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
       hit(oc, out, nb, t0 + spb, 0.09, 0.22, 1500);
       hit(oc, out, nb, t0 + 3 * spb, 0.09, 0.22, 1500);
     }
+  }
+
+  /* ---------- sound effects: synthesized, placed by the tables ---------- */
+  function sfxEvents() {
+    var ev = (CUT.sfx || []).map(function (e) { return { t: e[0], id: e[1], g: e[2] == null ? 1 : e[2] }; });
+    if (CUT.cursor && CUT.cursor.sound !== false) CUT.cursor.way.forEach(function (w) { if (w.click != null) ev.push({ t: w.click, id: 'click', g: 1 }); });
+    return ev;
+  }
+  function sweep(oc, dest, nb, t0, dur, peak, f0, f1, q) {
+    var s = oc.createBufferSource(); s.buffer = nb; s.loop = true;
+    var f = oc.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t0); f.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+    var g = oc.createGain();
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(peak, t0 + dur * 0.45); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    s.connect(f); f.connect(g); g.connect(dest); s.start(t0); s.stop(t0 + dur + 0.02);
+  }
+  var SFX = {
+    click: function (oc, d, nb, t0, g) { hit(oc, d, nb, t0, 0.016, 0.5 * g, 1800); tone(oc, d, 'sine', 81, t0, 0.03, 0.16 * g, 0.001, 0.024); hit(oc, d, nb, t0 + 0.085, 0.012, 0.22 * g, 2600); },
+    tick: function (oc, d, nb, t0, g) { hit(oc, d, nb, t0, 0.012, 0.2 * g, 3200); },
+    pop: function (oc, d, nb, t0, g) { tone(oc, d, 'sine', 76, t0, 0.09, 0.2 * g, 0.004, 0.08); tone(oc, d, 'sine', 83, t0 + 0.05, 0.12, 0.14 * g, 0.004, 0.11); },
+    whoosh: function (oc, d, nb, t0, g) { sweep(oc, d, nb, Math.max(0, t0 - 0.22), 0.6, 0.34 * g, 380, 2400, 0.9); },
+    rise: function (oc, d, nb, t0, g) { sweep(oc, d, nb, Math.max(0, t0 - 0.9), 1.0, 0.2 * g, 200, 3800, 1.4); }
+  };
+  var sfxBuf = null, sfxKey = '', sfxSrc = null;
+  function renderSfx() {
+    var ev = sfxEvents(), key = cutName + JSON.stringify(ev);
+    if (sfxBuf && sfxKey === key) return Promise.resolve(sfxBuf);
+    var oc = new OfflineAudioContext(2, Math.ceil(44100 * CUT.dur), 44100), nb = noiseBuf(oc);
+    ev.forEach(function (e) { if (SFX[e.id] && e.t < CUT.dur) SFX[e.id](oc, oc.destination, nb, Math.max(0, e.t), e.g); });
+    return oc.startRendering().then(function (b) { sfxBuf = b; sfxKey = key; return b; });
+  }
+  /* The soundtrack of the current cut as a 16-bit WAV (base64). voice: [{t, wav(base64)}]. */
+  function renderAudio(opts) {
+    opts = opts || {};
+    var dur = CUT.dur, sr = 48000, oc = new OfflineAudioContext(2, Math.ceil(sr * dur), sr);
+    function bytes(b64) { return Uint8Array.from(atob(b64), function (c) { return c.charCodeAt(0); }).buffer; }
+    var music = opts.musicData ? oc.decodeAudioData(bytes(opts.musicData)) : opts.music && opts.music !== 'none' ? renderSynth(opts.music) : Promise.resolve(null);
+    var voices = Promise.all((opts.voice || []).map(function (v) { return oc.decodeAudioData(bytes(v.wav)).then(function (b) { return { t: v.t, b: b }; }); }));
+    return Promise.all([music, opts.sfx === false ? null : renderSfx(), voices]).then(function (r) {
+      var vol = opts.musicVolume == null ? 0.55 : opts.musicVolume;
+      if (r[0]) {
+        var m = oc.createBufferSource(), fg = oc.createGain(), duck = oc.createGain();
+        m.buffer = r[0]; m.loop = true;
+        fg.gain.setValueAtTime(0, 0); fg.gain.linearRampToValueAtTime(vol, 0.5);
+        fg.gain.setValueAtTime(vol, Math.max(0.5, dur - 1.6)); fg.gain.linearRampToValueAtTime(0, dur);
+        r[2].forEach(function (v) { duck.gain.setTargetAtTime(0.28, Math.max(0, v.t - 0.15), 0.08); duck.gain.setTargetAtTime(1, v.t + v.b.duration, 0.25); });
+        m.connect(fg); fg.connect(duck); duck.connect(oc.destination); m.start(0);
+      }
+      if (r[1]) { var s = oc.createBufferSource(), sg = oc.createGain(); s.buffer = r[1]; sg.gain.value = opts.sfxVolume == null ? 0.9 : opts.sfxVolume; s.connect(sg); sg.connect(oc.destination); s.start(0); }
+      r[2].forEach(function (v) { var n = oc.createBufferSource(); n.buffer = v.b; n.connect(oc.destination); n.start(v.t); });
+      return oc.startRendering();
+    }).then(function (b) {
+      var L = b.getChannelData(0), R = b.getChannelData(1), n = b.length, out = new DataView(new ArrayBuffer(44 + n * 4)), i, k;
+      'RIFF....WAVEfmt '.split('').forEach(function (c, j) { out.setUint8(j, c.charCodeAt(0)); });
+      out.setUint32(4, 36 + n * 4, true); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 2, true);
+      out.setUint32(24, sr, true); out.setUint32(28, sr * 4, true); out.setUint16(32, 4, true); out.setUint16(34, 16, true);
+      'data'.split('').forEach(function (c, j) { out.setUint8(36 + j, c.charCodeAt(0)); }); out.setUint32(40, n * 4, true);
+      for (i = 0; i < n; i++) for (k = 0; k < 2; k++) out.setInt16(44 + i * 4 + k * 2, Math.max(-1, Math.min(1, (k ? R : L)[i])) * 32767, true);
+      var u = new Uint8Array(out.buffer), str = '';
+      for (i = 0; i < u.length; i += 32768) str += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
+      return btoa(str);
+    });
   }
 
   /* ---------- STUDIO: Openverse (CC music via API) ---------- */
@@ -1648,7 +1825,6 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
      plays rotated during the take to get that resolution, see "rotated take"). Picked on the start
      screen, the pause menu or the controls; ?format=portrait; remembered per film. */
   var FORMATS = { landscape: { w: 1920, h: 1080, label: 'Landscape 16:9' }, portrait: { w: 1080, h: 1920, label: 'Vertical 9:16 (phone)' } };
-  var FMT_HOOK = (typeof FILM_FORMATS !== 'undefined' && FILM_FORMATS) ? FILM_FORMATS : {};
   function formatKey() { return 'pf-format:' + (document.title || location.pathname); }
   function setFormat(name) {
     if (!FORMATS[name]) return;
@@ -1675,7 +1851,35 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000 !important; o
     setFormat(FORMATS[q] ? q : (FORMATS[saved] ? saved : 'landscape'));
   })();
 
-  window.__film = { seek: seek, play: play, pause: pause, restart: restart, home: goHome, fs: toggleFs, setCut: function (n) { setCut(n); seek(0); }, get t() { return t; }, get speed() { return RATE; }, setSpeed: setSpeed, get format() { return FORMAT; }, setFormat: setFormat };
+  /* ---------- rendering (scripts/render.mjs) ----------
+     renderAt(t) puts the page in the exact state of t and returns a signature: two equal
+     signatures are two equal frames, so the renderer captures the picture only once. */
+  function pinAnimations(t) {
+    var n = 0;
+    stage.getAnimations({ subtree: true }).forEach(function (a) {
+      if (a.playState !== 'paused') a.pause();
+      a.currentTime = t * 1000; n++;
+    });
+    return n;
+  }
+  function renderAt(nt) {
+    app.classList.add('rendering');
+    startOv.style.display = 'none'; started = true;
+    t = Math.max(0, Math.min(CUT.dur, nt));
+    apply(t);
+    var live = pinAnimations(t);
+    if (live && !CUT.stillAnimations) return 't' + t;
+    var seen = function (e, more) { return +e.style.opacity ? e.style.cssText + (more || '') : ''; }; /* what is hidden does not count */
+    var sig = [seen(cursor), ripLayer.innerHTML, seen(capPlate, capText.innerHTML), seen(dimring)];
+    CUT.scenes.forEach(function (s) { sig.push(s.el.style.opacity, s.el.style.transform); });
+    CUT.classW.forEach(function (c) { sig.push(c[0].classList.contains(c[1])); });
+    (CUT.tweens || []).forEach(function (w) { els(w.sel).forEach(function (e) { sig.push(e.style.opacity, e.style.transform); }); });
+    (CUT.counts || []).forEach(function (c) { els(c.sel).forEach(function (e) { sig.push(e.textContent); }); });
+    CUT.scrollTracks.forEach(function (s) { sig.push(s.el.style.transform); });
+    return sig.join('|');
+  }
+
+  window.__film = { v: 2, renderAt: renderAt, renderAudio: renderAudio, get cut() { return CUT; }, get cam() { return CAM; }, get stage() { return STAGE; }, box: stageBox, seek: seek, play: play, pause: pause, restart: restart, home: goHome, fs: toggleFs, setCut: function (n) { setCut(n); seek(0); }, get t() { return t; }, get speed() { return RATE; }, setSpeed: setSpeed, get format() { return FORMAT; }, setFormat: setFormat };
 
   /* ---------- STUDIO: audition (panel previews; never wired into recDest,
      so a preview can't leak into a take) ---------- */

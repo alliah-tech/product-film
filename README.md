@@ -1,9 +1,9 @@
 # product-film — Claude Code plugin marketplace
 
-A single-plugin marketplace: **`product-film`**, a Claude Code skill that builds a
-**self-playing prototype that IS the video** demoing your product — a faithful replica that
-navigates itself (staged cursor, kinetic captions, zoom/spotlight, 4·3·2·1 countdown, loop).
-All you do is **record the screen**.
+A single-plugin marketplace: **`product-film`**, a Claude Code skill that turns your product into a
+**finished demo video**. Claude takes the real screens of your running product, directs them (camera,
+cursor, captions, sound) and renders the MP4 frame by frame: constant 60 fps, exact 1920×1080 or
+1080×1920. Nobody records the screen.
 
 ## Install
 
@@ -68,14 +68,22 @@ The author **cannot** turn this on for you: there is no field in `marketplace.js
 ## Use
 
 In Claude Code, run `/product-film` and describe the product/flow to demo. The skill:
-1. Runs the **real** flow (Playwright) and captures screenshots + exact values (truth first);
-2. Replicates the screens faithfully (real tokens/fonts/data), builds the script in cuts;
-3. Builds the film on top of the `engine-skeleton.html` engine (scenes, cursor, camera, captions, loop);
-4. Verifies each beat by seek and delivers a single HTML for you to record.
+1. Runs the **real** flow and notes screens and values (truth first);
+2. Takes the screens from the running product — real DOM and CSS, with fictional data if needed;
+3. Directs the film on the `engine-skeleton.html` engine (camera, cursor, captions, sound effects);
+4. Renders the MP4, reviews it (text size, dead time, dips, contact sheets), fixes and renders again;
+5. Delivers the MP4, the `.srt` and the HTML that generates them.
+
+Needs Node, `ffmpeg` and `playwright-core` with a Chromium. A GPU makes the render several times faster.
+
+### Coming from 1.x
+
+Films made with 1.x keep working, and `scripts/render.mjs` renders them to MP4 as they are. To give an
+old film the new camera and sound, rebuild it on the 2.0 engine: the `camera` table changed format.
 
 ### Recommended model and effort
 
-Run it with the **most capable model available** (Opus 4.8 / Fable 5) and effort `high`. The
+Run it with the **most capable model available** and effort `high`. The
 expensive steps of the skill — replicating the real UI without inventing states, choreographing
 everything as a pure function of `t`, verifying beat by beat — depend on the model's discipline
 and capability; mid-tier models tend to "prettify" the UI and break the fidelity rule.
@@ -84,7 +92,7 @@ and capability; mid-tier models tend to "prettify" the UI and break the fidelity
 bottleneck is the verification cycle (navigate, screenshot, compare), not single-shot reasoning.
 Escalate to `xhigh` only occasionally, for hard choreography debugging (flying cursor, loop
 splice, camera easing); `max` is not necessary. Small touch-ups on a finished film (swapping a
-caption, adjusting a beat) work with `medium` or even Sonnet 5.
+caption, adjusting a beat) work with `medium`.
 
 ## Structure
 
@@ -93,13 +101,21 @@ caption, adjusting a beat) work with `medium` or even Sonnet 5.
 plugins/product-film/
 ├── .claude-plugin/plugin.json      ← plugin manifest
 ├── SKILL.md                        ← the skill (invoked as /product-film)
-├── references/engine-skeleton.html ← ready-made engine (scenes, captions, cursor, camera…)
+├── references/
+│   ├── engine-skeleton.html        ← ready-made engine (scenes, camera, cursor, captions, sound)
+│   ├── direction.md                ← how to direct the film
+│   └── player.md                   ← the page's own player, and recording by hand
+├── scripts/
+│   ├── harvest.mjs                 ← real screens → scenes
+│   ├── render.mjs                  ← film → MP4 + .srt
+│   ├── review.mjs                  ← checks and contact sheets
+│   └── voice.mjs                   ← optional narration (Piper, offline)
 └── README.md
 ```
 
 ## Versioning
 
-Current version: **1.3.4**, pinned in both manifests (`plugin.json` and the plugin's entry in
+Current version: **2.0.0**, pinned in both manifests (`plugin.json` and the plugin's entry in
 `marketplace.json`). Being pinned, whoever already installed it only gets an update when you
 **increment** the number and push — a push without a bump changes nothing for whoever already has
 the plugin cached, because Claude Code sees the same version. (Omitting `version` would make
